@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0"/>
+<title>PipsHunter Pro v2.0 — Dashboard</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#050B14;font-family:'Inter','Segoe UI',sans-serif;color:#B8CDE0;-webkit-font-smoothing:antialiased}
+  @keyframes blink{0%,100%{opacity:1}50%{opacity:0.2}}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.5}}
+  @keyframes slideUp{from{transform:translateY(8px);opacity:0}to{transform:translateY(0);opacity:1}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .tab-content{animation:slideUp 0.18s ease}
+  textarea:focus,input:focus{border-color:#F5A623!important;outline:none}
+  ::-webkit-scrollbar{width:4px}
+  ::-webkit-scrollbar-track{background:#0A1520}
+  ::-webkit-scrollbar-thumb{background:#1A2C42;border-radius:2px}
+  #root{max-width:480px;margin:0 auto;min-height:100vh}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+<script>
+const { createElement: h, useState, useEffect, useRef, useCallback } = React;
+const { createRoot } = ReactDOM;
+const { AreaChart, Area, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } = Recharts;
+
+// ── Palette ─────────────────────────────────────────────────────────
+const C = {
+  bg:'#050B14', surface:'#0A1520', card:'#0E1B2C', cardHi:'#122035',
+  border:'#1A2C42', amber:'#F5A623', teal:'#00D4B4', purple:'#9B6DFF',
+  red:'#FF4757', green:'#2ED573', blue:'#3A8DFF',
+  muted:'#334D68', dim:'#6A8BA8', text:'#B8CDE0', white:'#FFFFFF',
+};
+
+// ── Constants ────────────────────────────────────────────────────────
+const INITIAL_BALANCE = 10000;
+const PHASE_TARGETS   = {1:8, 2:5};
+const DAILY_PAUSE     = 3.5;
+const DAILY_HARD      = 4.8;
+const MAX_DD          = 9.5;
+const DANGER_DD       = 6.0;
+
+// ── Demo fallback data ───────────────────────────────────────────────
+function genCurve(days=25){
+  const pts=[]; let eq=INITIAL_BALANCE;
+  for(let d=0;d<days;d++){
+    const n=Math.floor(Math.random()*3)+2;
+    for(let t=0;t<n;t++){
+      const w=Math.random()>0.28;
+      eq+=w?eq*(0.006+Math.random()*0.008):-(eq*(0.003+Math.random()*0.005));
+      eq=Math.max(eq,INITIAL_BALANCE*0.905);
+    }
+    pts.push({day:`D${d+1}`,equity:+eq.toFixed(2)});
+  }
+  return pts;
+}
+function genDailyBars(days=14){
+  return Array.from({length:days},(_,i)=>{
+    const pct=(Math.random()-0.3)*2.5;
+    return{day:`D${i+1}`,pct:+pct.toFixed(2)};
+  });
+}
+
+const DEMO_TRADES=[
+  {id:1,time:'08:14',dir:'BUY', lots:0.03,entry:2318.45,sl:2311.20,tp:2332.95,pnl:+87.30, status:'closed',trail:false},
+  {id:2,time:'09:52',dir:'SELL',lots:0.03,entry:2325.10,sl:2332.40,tp:2310.60,pnl:-52.10, status:'closed',trail:false},
+  {id:3,time:'11:03',dir:'BUY', lots:0.03,entry:2309.80,sl:2302.50,tp:2324.40,pnl:+112.50,status:'closed',trail:false},
+  {id:4,time:'13:21',dir:'BUY', lots:0.03,entry:2314.60,sl:2307.20,tp:2329.20,pnl:+98.70, status:'closed',trail:false},
+  {id:5,time:'14:45',dir:'SELL',lots:0.02,entry:2328.90,sl:2336.20,tp:2314.30,pnl:+134.20,status:'closed',trail:false},
+  {id:6,time:'15:33',dir:'BUY', lots:0.03,entry:2321.40,sl:2314.10,tp:2335.90,pnl:null,   status:'open',  trail:true,trailSL:2322.80,currentPrice:2327.60},
+];
+const DEMO_SIGNALS=[
+  {label:'M15 HTF Bias',  value:'BULLISH',    score:2,active:true},
+  {label:'EMA Cross M5',  value:'CROSSED ↑',  score:2,active:true},
+  {label:'RSI(7)',         value:'61.4',       score:1,active:true},
+  {label:'ATR Activity',  value:'ACTIVE',     score:1,active:true},
+  {label:'Price vs EMA50',value:'ABOVE',      score:1,active:true},
+  {label:'Candle Pattern',value:'BULL ENGULF',score:1,active:true},
+  {label:'Spread',         value:'18 pts',    score:1,active:true},
+  {label:'Session',        value:'LONDON',    score:0,active:true},
+];
+const NEWS=[
+  {time:'13:30',impact:'HIGH',  event:'USD CPI y/y',       frozen:true },
+  {time:'15:00',impact:'MEDIUM',event:'FOMC Member Speaks',frozen:false},
+  {time:'17:30',impact:'HIGH',  event:'USD Crude Oil',     frozen:true },
+];
+const CHANGELOG=[
+  {v:'2.0',tag:'NEW',text:'Trailing stop — activates at ATR×1.0 profit, trails at ATR×0.8 distance'},
+  {v:'2.0',tag:'NEW',text:'Hard spread block — entries blocked above 50 pts (widening/news gap protection)'},
+  {v:'2.0',tag:'NEW',text:'Consecutive loss guard — EA pauses after 3 losses in a row, resets next day'},
+  {v:'2.0',tag:'FIX',text:'Phase 2 risk (0.5%) and daily caps auto-applied — no manual input needed'},
+  {v:'2.0',tag:'FIX',text:'Trailing lock: trail SL can only move in profit direction, never reverses'},
+  {v:'1.2',tag:'FIX',text:'BE management now runs every new bar even when daily paused'},
+  {v:'1.2',tag:'FIX',text:'Pin bar detection uses actual High/Low wicks (not body-only estimate)'},
+  {v:'1.2',tag:'FIX',text:'Same-direction duplicate check prevents stacking longs on longs'},
+];
+
+// ── Formatters ───────────────────────────────────────────────────────
+const fmt  =(n,d=2)=>n?.toFixed(d)??"—";
+const fmtP =(n)=>`${n>=0?"+":""}${fmt(n)}%`;
+const money=(n)=>"$"+n.toLocaleString("en",{minimumFractionDigits:2,maximumFractionDigits:2});
+
+// ── Primitive components ─────────────────────────────────────────────
+function Pill({color,children,small}){
+  return h('span',{style:{
+    background:color+'22',color,border:`1px solid ${color}44`,
+    borderRadius:4,padding:small?'1px 5px':'2px 8px',
+    fontSize:small?9:11,fontWeight:700,letterSpacing:'0.04em',
+    textTransform:'uppercase',whiteSpace:'nowrap',
+  }},children);
+}
+function Card({children,style={}}){
+  return h('div',{style:{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:16,...style}},children);
+}
+function CardTitle({children,right}){
+  return h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}},
+    h('div',{style:{color:C.text,fontWeight:700,fontSize:13,letterSpacing:'0.02em'}},children),
+    right||null
+  );
+}
+function StatRow({label,value,color,sub}){
+  return h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',
+    padding:'6px 0',borderBottom:`1px solid ${C.border}22`,fontSize:12}},
+    h('span',{style:{color:C.muted}},label),
+    h('div',{style:{textAlign:'right'}},
+      h('span',{style:{color:color||C.text,fontFamily:'monospace',fontWeight:600}},value),
+      sub&&h('div',{style:{color:C.muted,fontSize:9}},sub)
+    )
+  );
+}
+
+// ── MT5 Connection Status Badge ──────────────────────────────────────
+function MT5Badge({status}){
+  const cfg={
+    connected:{color:C.green, label:'MT5 LIVE'},
+    connecting:{color:C.amber,label:'CONNECTING'},
+    reconnecting:{color:C.amber,label:'RECONNECTING'},
+    demo:      {color:C.blue, label:'DEMO MODE'},
+    error:     {color:C.red,  label:'MT5 ERROR'},
+  }[status]||{color:C.muted,label:'OFFLINE'};
+  return h('div',{style:{
+    background:cfg.color+'22',border:`1px solid ${cfg.color}44`,
+    borderRadius:6,padding:'4px 8px',fontSize:9,
+    color:cfg.color,fontFamily:'monospace',fontWeight:700,
+    display:'flex',alignItems:'center',gap:4,
+  }},
+    h('span',{style:{
+      width:5,height:5,borderRadius:'50%',background:cfg.color,display:'inline-block',
+      animation:status==='connected'?'blink 1.6s infinite':'none',
+    }}),
+    cfg.label
+  );
+}
+
+// ── Settings Panel (Groq key + MT5 bridge URL) ───────────────────────
+function SettingsPanel({settings,onSave,onClose}){
+  const [groqKey,setGroqKey]=useState(settings.groqKey||'');
+  const [bridgeUrl,setBridgeUrl]=useState(settings.bridgeUrl||'wss://localhost:8765');
+  return h('div',{style:{
+    position:'fixed',inset:0,background:'#000a',zIndex:100,
+    display:'flex',alignItems:'center',justifyContent:'center',padding:16,
+  }},
+    h(Card,{style:{width:'100%',maxWidth:440,background:C.surface}},
+      h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}},
+        h('div',{style:{color:C.white,fontWeight:800,fontSize:15}},'⚙️ Connection Settings'),
+        h('button',{onClick:onClose,style:{background:'none',border:'none',color:C.muted,fontSize:18,cursor:'pointer'}},'✕')
+      ),
+      // Groq key
+      h('div',{style:{marginBottom:16}},
+        h('div',{style:{color:C.text,fontSize:12,fontWeight:700,marginBottom:6}},'Groq API Key'),
+        h('div',{style:{color:C.dim,fontSize:11,marginBottom:8,lineHeight:1.5}},
+          'Get a free key at ',
+          h('a',{href:'https://console.groq.com',target:'_blank',style:{color:C.teal}},'console.groq.com'),
+          '. Stored only in your browser.'
+        ),
+        h('input',{
+          type:'password',value:groqKey,onChange:e=>setGroqKey(e.target.value),
+          placeholder:'gsk_...',
+          style:{width:'100%',background:C.card,border:`1px solid ${C.border}`,
+            borderRadius:8,padding:'10px 12px',color:C.text,fontSize:13,fontFamily:'monospace'},
+        })
+      ),
+      // MT5 bridge URL
+      h('div',{style:{marginBottom:20}},
+        h('div',{style:{color:C.text,fontSize:12,fontWeight:700,marginBottom:6}},'MT5 Bridge URL'),
+        h('div',{style:{color:C.dim,fontSize:11,marginBottom:8,lineHeight:1.5}},
+          'Run ',h('span',{style:{color:C.amber,fontFamily:'monospace'}},'mt5_bridge.py'),
+          ' on the same machine as MT5. Default port is 8765.'
+        ),
+        h('input',{
+          value:bridgeUrl,onChange:e=>setBridgeUrl(e.target.value),
+          placeholder:'wss://localhost:8765',
+          style:{width:'100%',background:C.card,border:`1px solid ${C.border}`,
+            borderRadius:8,padding:'10px 12px',color:C.text,fontSize:13,fontFamily:'monospace'},
+        })
+      ),
+      h('button',{
+        onClick:()=>onSave({groqKey,bridgeUrl}),
+        style:{width:'100%',background:C.amber,color:C.bg,border:'none',
+          borderRadius:8,padding:'11px',fontWeight:800,fontSize:14,cursor:'pointer'},
+      },'Save & Connect'),
+      h('div',{style:{marginTop:14,padding:12,background:C.card,borderRadius:8,border:`1px solid ${C.border}`}},
+        h('div',{style:{color:C.amber,fontWeight:700,fontSize:11,marginBottom:6}},'📄 MT5 Bridge Setup'),
+        h('div',{style:{color:C.dim,fontSize:11,lineHeight:1.7}},
+          '1. Run: ',h('code',{style:{color:C.teal,background:C.bg,padding:'1px 5px',borderRadius:3}},'python mt5_bridge.py --gen-cert'),h('br'),
+          '2. Trust cert: open ',h('code',{style:{color:C.teal}},'https://localhost:8765'),' → Advanced → Proceed',h('br'),
+          '3. Run bridge: ',h('code',{style:{color:C.teal,background:C.bg,padding:'1px 5px',borderRadius:3}},'python mt5_bridge.py'),h('br'),
+          '4. In MT5 → Tools → Options → Expert Advisors → allow WebRequest to ',
+          h('code',{style:{color:C.teal}},'http://localhost:8766'),h('br'),
+          '5. Bridge URL here: ',h('code',{style:{color:C.teal}},'wss://localhost:8765')
+        )
+      )
+    )
+  );
+}
+
+// ── Gauge Arc ────────────────────────────────────────────────────────
+function GaugeArc({pct,max=100,color,label,sub}){
+  const safePct=Math.min(Math.max(pct,0),max);
+  const ratio=safePct/max;
+  const r=40,cx=52,cy=52;
+  const angle=ratio*Math.PI;
+  const x=cx-r*Math.cos(angle);
+  const y=cy-r*Math.sin(angle);
+  const large=ratio>0.5?1:0;
+  return h('div',{style:{textAlign:'center',flex:'1 1 90px'}},
+    h('svg',{width:104,height:64,viewBox:'0 0 104 64',style:{overflow:'visible'}},
+      h('path',{d:`M ${cx-r} ${cy} A ${r} ${r} 0 0 1 ${cx+r} ${cy}`,
+        fill:'none',stroke:C.border,strokeWidth:7,strokeLinecap:'round'}),
+      safePct>0&&h('path',{d:`M ${cx-r} ${cy} A ${r} ${r} 0 ${large} 1 ${x} ${y}`,
+        fill:'none',stroke:color,strokeWidth:7,strokeLinecap:'round'}),
+      h('text',{x:cx,y:cy-2,textAnchor:'middle',fill:color,fontSize:13,fontWeight:800,fontFamily:'monospace'},
+        `${fmt(safePct,1)}%`)
+    ),
+    h('div',{style:{color:C.text,fontSize:10,fontWeight:700,marginTop:-4}},label),
+    h('div',{style:{color:C.muted,fontSize:9,marginTop:2,lineHeight:1.4}},sub)
+  );
+}
+
+// ── Challenge Progress Bar ───────────────────────────────────────────
+function ChallengeBar({phase,totalPct,daysElapsed=18,maxDays=30}){
+  const target=PHASE_TARGETS[phase];
+  const progress=Math.min(Math.max(totalPct,0),target);
+  const pct=(progress/target)*100;
+  const daysLeft=maxDays-daysElapsed;
+  const passed=totalPct>=target;
+  const barColor=passed?C.green:totalPct>target*0.6?C.teal:C.amber;
+  return h(Card,{style:{marginBottom:12,background:passed?C.green+'11':C.card,
+    border:`1px solid ${passed?C.green:C.border}`}},
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:10}},
+      h('div',null,
+        h('div',{style:{color:C.white,fontWeight:800,fontSize:14}},
+          `Phase ${phase} Challenge`,
+          passed&&h('span',{style:{color:C.green,marginLeft:8}},'✓ PASSED')
+        ),
+        h('div',{style:{color:C.muted,fontSize:10,marginTop:2}},
+          `${daysElapsed} of ${maxDays} days used · ${daysLeft} days left`)
+      ),
+      h('div',{style:{textAlign:'right'}},
+        h('div',{style:{color:barColor,fontFamily:'monospace',fontWeight:900,fontSize:20}},fmtP(totalPct)),
+        h('div',{style:{color:C.muted,fontSize:9}},`need ${target}%`)
+      )
+    ),
+    h('div',{style:{background:C.border,borderRadius:6,height:10,overflow:'hidden',marginBottom:6}},
+      h('div',{style:{width:`${pct}%`,height:'100%',
+        background:`linear-gradient(90deg,${barColor}88,${barColor})`,
+        borderRadius:6,transition:'width 0.6s ease'}})
+    ),
+    h('div',{style:{display:'flex',justifyContent:'space-between',fontSize:9,color:C.muted}},
+      h('span',null,'0%'),
+      h('span',{style:{color:totalPct>target*0.5?C.text:C.muted}},`${target/2}%`),
+      h('span',{style:{color:passed?C.green:C.muted}},`${target}% target`)
+    ),
+    h('div',{style:{marginTop:10}},
+      h('div',{style:{display:'flex',justifyContent:'space-between',fontSize:9,color:C.muted,marginBottom:4}},
+        h('span',null,'Days elapsed'),h('span',null,`${daysLeft} days remaining`)
+      ),
+      h('div',{style:{background:C.border,borderRadius:4,height:4}},
+        h('div',{style:{width:`${(daysElapsed/maxDays)*100}%`,height:'100%',
+          background:daysLeft<7?C.red:daysLeft<14?C.amber:C.blue,borderRadius:4}})
+      )
+    )
+  );
+}
+
+// ── Equity Tooltip ───────────────────────────────────────────────────
+function EqTip({active,payload}){
+  if(!active||!payload?.length) return null;
+  const eq=payload[0]?.value;
+  const pct=((eq-INITIAL_BALANCE)/INITIAL_BALANCE*100);
+  return h('div',{style:{background:C.surface,border:`1px solid ${C.border}`,
+    borderRadius:8,padding:'8px 12px',fontSize:11,pointerEvents:'none'}},
+    h('div',{style:{color:C.muted}},payload[0]?.payload?.day),
+    h('div',{style:{color:C.teal,fontFamily:'monospace',fontWeight:800}},money(eq)),
+    h('div',{style:{color:pct>=0?C.green:C.red,fontFamily:'monospace'}},fmtP(pct))
+  );
+}
+
+// ── Live Clock ───────────────────────────────────────────────────────
+function Clock(){
+  const [t,setT]=useState(new Date());
+  useEffect(()=>{const i=setInterval(()=>setT(new Date()),1000);return()=>clearInterval(i);},[]);
+  const pad=n=>String(n).padStart(2,'0');
+  return h('span',{style:{fontFamily:'monospace',fontSize:11,color:C.teal}},
+    `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())} UTC`);
+}
+
+// ── Session Bar ──────────────────────────────────────────────────────
+function SessionBar(){
+  const [now,setNow]=useState(new Date());
+  useEffect(()=>{const i=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(i);},[]);
+  const h_=now.getUTCHours();
+  const inActive=(h_>=7&&h_<18);
+  const sessions=[
+    {name:'Sydney',start:22,end:6, color:C.muted, wrap:true},
+    {name:'Tokyo', start:0, end:9, color:C.blue,  wrap:false},
+    {name:'London',start:7, end:12,color:C.amber, wrap:false},
+    {name:'NY',    start:12,end:18,color:C.green, wrap:false},
+  ];
+  return h(Card,{style:{marginBottom:12}},
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}},
+      h('div',{style:{color:C.text,fontWeight:700,fontSize:13}},'Sessions'),
+      h(Clock)
+    ),
+    h('div',{style:{display:'flex',gap:6,flexWrap:'wrap'}},
+      sessions.map(s=>{
+        const active=s.wrap?(h_>=s.start||h_<s.end):(h_>=s.start&&h_<s.end);
+        return h('div',{key:s.name,style:{
+          flex:'1 1 60px',background:active?s.color+'22':C.surface,
+          border:`1px solid ${active?s.color:C.border}`,
+          borderRadius:8,padding:'7px 8px',textAlign:'center',
+        }},
+          h('div',{style:{color:active?s.color:C.muted,fontSize:10,fontWeight:700}},s.name),
+          h('div',{style:{color:active?C.white:C.muted,fontSize:8,marginTop:2}},active?'● OPEN':'CLOSED')
+        );
+      })
+    ),
+    h('div',{style:{marginTop:8,padding:'7px 10px',borderRadius:8,
+      background:inActive?C.green+'11':C.red+'11',
+      border:`1px solid ${inActive?C.green:C.red}33`,
+      fontSize:11,color:inActive?C.green:C.red,textAlign:'center',fontWeight:700}},
+      inActive?'✓ PRIME HOURS — Full score active':'⏸ OFF-HOURS — Score −1 penalty'
+    )
+  );
+}
+
+// ── Trade Card ───────────────────────────────────────────────────────
+function TradeCard({t}){
+  const isOpen=t.status==='open';
+  const pnlColor=t.pnl===null?C.amber:t.pnl>=0?C.green:C.red;
+  const trailPct=t.trail&&t.currentPrice&&t.trailSL
+    ?(((t.currentPrice-t.entry)/(t.tp-t.entry))*100).toFixed(0):null;
+  return h('div',{style:{
+    background:C.surface,border:`1px solid ${isOpen?C.amber+'55':C.border}`,
+    borderRadius:10,padding:'10px 14px',marginBottom:8,
+  }},
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}},
+      h('div',{style:{display:'flex',alignItems:'center',gap:8}},
+        h(Pill,{color:t.dir==='BUY'?C.green:C.red},t.dir),
+        h('span',{style:{color:C.muted,fontSize:11}},t.time),
+        h('span',{style:{color:C.dim,fontSize:11,fontFamily:'monospace'}},`${t.lots}L`),
+        t.trail&&h(Pill,{color:C.purple,small:true},'TRAILING')
+      ),
+      h('div',{style:{display:'flex',alignItems:'center',gap:8}},
+        h('span',{style:{color:pnlColor,fontFamily:'monospace',fontWeight:800,fontSize:14}},
+          t.pnl===null?'LIVE':(t.pnl>=0?'+':'')+fmt(t.pnl)),
+        h(Pill,{color:isOpen?C.amber:t.pnl>=0?C.green:C.red,small:true},
+          isOpen?'OPEN':t.pnl>=0?'WIN':'LOSS')
+      )
+    ),
+    h('div',{style:{display:'flex',gap:14,fontSize:11,flexWrap:'wrap'}},
+      h('span',{style:{color:C.muted}},'E: ',h('span',{style:{color:C.text,fontFamily:'monospace'}},fmt(t.entry))),
+      h('span',{style:{color:C.muted}},'SL: ',
+        h('span',{style:{color:t.trail?C.purple:C.red,fontFamily:'monospace'}},
+          t.trail?fmt(t.trailSL):fmt(t.sl),
+          t.trail&&h('span',{style:{color:C.purple,fontSize:9}},' ⟳')
+        )
+      ),
+      h('span',{style:{color:C.muted}},'TP: ',h('span',{style:{color:C.green,fontFamily:'monospace'}},fmt(t.tp))),
+      t.trail&&t.currentPrice&&h('span',{style:{color:C.muted}},'Now: ',
+        h('span',{style:{color:C.amber,fontFamily:'monospace'}},fmt(t.currentPrice)))
+    ),
+    t.trail&&trailPct&&h('div',{style:{marginTop:8}},
+      h('div',{style:{display:'flex',justifyContent:'space-between',fontSize:9,color:C.muted,marginBottom:3}},
+        h('span',null,'Trail to TP'),h('span',null,`${trailPct}%`)),
+      h('div',{style:{background:C.border,borderRadius:3,height:3}},
+        h('div',{style:{width:`${trailPct}%`,height:'100%',background:C.purple,borderRadius:3}})
+      )
+    )
+  );
+}
+
+// ── Risk Wall Bar ────────────────────────────────────────────────────
+function WallBar({label,used,limit,color,danger}){
+  const pct=Math.min((used/limit)*100,100);
+  const col=pct>=(danger||85)?color:pct>60?C.amber:C.green;
+  return h('div',{style:{marginBottom:14}},
+    h('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:5,fontSize:12}},
+      h('span',{style:{color:C.muted}},label),
+      h('span',{style:{color:col,fontFamily:'monospace'}},`${fmt(used,2)}% / ${limit}%`)
+    ),
+    h('div',{style:{background:C.border,borderRadius:4,height:6,overflow:'hidden'}},
+      h('div',{style:{width:`${pct}%`,height:'100%',background:col,borderRadius:4,transition:'width 0.5s ease'}})
+    )
+  );
+}
+
+// ── News Panel ───────────────────────────────────────────────────────
+function NewsPanel({newsData}){
+  const items=newsData||NEWS;
+  return h(Card,{style:{marginBottom:12}},
+    h(CardTitle,null,'News Freeze Events — Today'),
+    items.map((n,i)=>h('div',{key:i,style:{
+      display:'flex',alignItems:'center',gap:10,
+      padding:'8px 0',borderBottom:`1px solid ${C.border}22`,
+    }},
+      h('span',{style:{color:C.muted,fontSize:11,fontFamily:'monospace',minWidth:40}},n.time),
+      h(Pill,{color:n.impact==='HIGH'?C.red:C.amber,small:true},n.impact),
+      h('span',{style:{color:C.text,fontSize:12,flex:1}},n.event),
+      n.frozen&&h(Pill,{color:C.red,small:true},'FREEZE')
+    )),
+    h('div',{style:{fontSize:10,color:C.muted,marginTop:8}},
+      '⚠ EA blocks new entries 3 min before/after HIGH impact events')
+  );
+}
+
+// ── Journal ──────────────────────────────────────────────────────────
+function Journal(){
+  const [notes,setNotes]=useState([
+    {date:'2026-06-22',text:'London session clean trend. 4 wins 1 loss. EA performed well on gold breakout after CPI.'},
+    {date:'2026-06-21',text:'Choppy asian session — 2 losses. EA paused after daily pause trigger. Consec loss guard also fired at 3.'},
+  ]);
+  const [draft,setDraft]=useState('');
+  const today=new Date().toISOString().split('T')[0];
+  const add=()=>{
+    if(!draft.trim())return;
+    setNotes(p=>[{date:today,text:draft},...p]);
+    setDraft('');
+  };
+  return h('div',null,
+    h(Card,{style:{marginBottom:12}},
+      h(CardTitle,null,'Add Note'),
+      h('textarea',{
+        value:draft,onChange:e=>setDraft(e.target.value),
+        placeholder:"Log today's observations, emotions, setup notes...",
+        style:{width:'100%',boxSizing:'border-box',
+          background:C.surface,border:`1px solid ${C.border}`,
+          borderRadius:8,padding:'10px 12px',color:C.text,
+          fontSize:13,resize:'vertical',minHeight:80,
+          outline:'none',fontFamily:'inherit'},
+      }),
+      h('button',{onClick:add,style:{
+        marginTop:10,background:C.amber,color:C.bg,
+        border:'none',borderRadius:8,padding:'9px 20px',
+        fontWeight:800,fontSize:13,cursor:'pointer',width:'100%',
+      }},'Save Note')
+    ),
+    notes.map((n,i)=>h(Card,{key:i,style:{marginBottom:10}},
+      h('div',{style:{color:C.muted,fontSize:10,marginBottom:6,fontFamily:'monospace'}},n.date),
+      h('div',{style:{color:C.text,fontSize:13,lineHeight:1.5}},n.text)
+    ))
+  );
+}
+
+// ── Groq AI Tutor ────────────────────────────────────────────────────
+function GroqTutor({groqKey,liveData}){
+  const [question,setQuestion]=useState('');
+  const [loading,setLoading]=useState(false);
+  const [history,setHistory]=useState([]);
+  const [error,setError]=useState('');
+  const bottomRef=useRef(null);
+
+  useEffect(()=>{
+    if(bottomRef.current) bottomRef.current.scrollIntoView({behavior:'smooth'});
+  },[history]);
+
+  // Build context from live MT5 data or demo data
+  const buildContext=()=>{
+    const d=liveData;
+    return `You are an expert MQL5 trading EA analyst and funded prop challenge coach for PipsHunterPro v2.0.
+
+EA: XAUUSDm M5 scalper | Funded Pips 2-Step $10k challenge | Magic: 303030
+
+LIVE DASHBOARD DATA (right now):
+${d?`- Equity: $${d.equity?.toFixed(2)||'N/A'}
+- Balance: $${d.balance?.toFixed(2)||'N/A'}
+- Total P&L%: ${d.totalPct?.toFixed(2)||'N/A'}%
+- Daily P&L%: ${d.dailyPct?.toFixed(2)||'N/A'}%
+- Total Drawdown: ${d.totalDD?.toFixed(2)||'N/A'}%
+- Daily Loss: ${d.dailyLoss?.toFixed(2)||'N/A'}%
+- Open trades: ${d.openTrades||0}
+- Trades today: ${d.tradesToday||0}
+- Spread: ${d.spread||'N/A'} pts
+- Score: ${d.score||'N/A'}/${d.maxScore||9}
+- EA Status: ${d.eaPaused?'PAUSED':d.eaDisabled?'DISABLED':'ACTIVE'}
+- Consecutive losses: ${d.consecLosses||0}/3
+- Phase: ${d.phase||1}
+- Daily paused: ${d.dailyPaused?'YES':'NO'}
+- Signal score: ${d.score||'N/A'} (threshold: 4)`:'Using demo data — MT5 not connected.'}
+
+EA RULES:
+- Phase 1: 0.75% risk, 3.5% daily pause, 1.5% profit cap, 8% target
+- Phase 2: 0.5% risk, 3.0% daily pause, 1.0% profit cap, 5% target
+- Danger zone (DD>6%): risk auto-reduces to 0.3%
+- Signals: M15 HTF bias (2pts), EMA9/21 cross M5 (2pts), RSI7 (1pt), ATR activity (1pt), Price vs EMA50 (1pt), candle pattern (1pt), spread<30pts (1pt), session -1 outside 07-18 UTC
+- Min score to trade: 4
+- Trailing: activates ATR×1.0 profit, trails ATR×0.8
+- Hard spread block: >50 pts no entry
+- Consecutive loss guard: pause after 3, resets next day
+- Funded Pips limits: 4.8% daily loss hard stop, 9.5% total DD halt, 3% max profit per trade
+
+Answer in plain English. Be specific. Reference the live data above when relevant.`;
+  };
+
+  const ask=async()=>{
+    if(!question.trim()||loading) return;
+    if(!groqKey){
+      setError('No Groq API key set. Open Settings (⚙️) to add your key.');
+      return;
+    }
+    setError('');
+    const q=question.trim();
+    setQuestion('');
+    setLoading(true);
+    const newHistory=[...history,{role:'user',content:q}];
+    setHistory(newHistory);
+    try{
+      const res=await fetch('https://api.groq.com/openai/v1/chat/completions',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':`Bearer ${groqKey}`},
+        body:JSON.stringify({
+          model:'llama-3.3-70b-versatile',
+          max_tokens:800,
+          messages:[
+            {role:'system',content:buildContext()},
+            ...newHistory,
+          ],
+        }),
+      });
+      const data=await res.json();
+      if(data.error){
+        setError(`Groq error: ${data.error.message}`);
+        setHistory(h_=>h_.slice(0,-1));
+      } else {
+        const reply=data.choices?.[0]?.message?.content||'No response.';
+        setHistory(h_=>[...h_,{role:'assistant',content:reply}]);
+      }
+    } catch(e){
+      setError('Network error. Check your connection.');
+      setHistory(h_=>h_.slice(0,-1));
+    }
+    setLoading(false);
+  };
+
+  const QUICK=[
+    'Why did the EA pause trading?',
+    'How does the trailing stop work?',
+    'Am I on track to pass Phase 1?',
+    'What does my current signal score mean?',
+    'Should I be worried about my drawdown?',
+    'When should I switch to Phase 2?',
+  ];
+
+  return h('div',null,
+    h(Card,{style:{marginBottom:12,background:C.purple+'0D',border:`1px solid ${C.purple}33`}},
+      h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}},
+        h('div',{style:{color:C.white,fontWeight:800,fontSize:13}},'🤖 AI Coach'),
+        h(Pill,{color:C.purple,small:true},'Groq · Llama 3.3 70B')
+      ),
+      !groqKey&&h('div',{style:{
+        background:C.amber+'15',border:`1px solid ${C.amber}44`,
+        borderRadius:8,padding:'8px 10px',marginBottom:12,
+        fontSize:11,color:C.amber,lineHeight:1.5,
+      }},
+        '⚠ Add your Groq API key in ⚙️ Settings to enable the AI coach.'
+      ),
+      h('div',{style:{display:'flex',flexWrap:'wrap',gap:5,marginBottom:12}},
+        QUICK.map((q,i)=>h('button',{key:i,onClick:()=>setQuestion(q),style:{
+          background:C.surface,border:`1px solid ${C.border}`,
+          borderRadius:16,padding:'4px 9px',fontSize:10,
+          color:C.dim,cursor:'pointer',
+        }},q))
+      ),
+      h('div',{style:{display:'flex',gap:8}},
+        h('input',{
+          value:question,
+          onChange:e=>setQuestion(e.target.value),
+          onKeyDown:e=>e.key==='Enter'&&ask(),
+          placeholder:'Ask about your EA or challenge...',
+          style:{flex:1,background:C.surface,border:`1px solid ${C.border}`,
+            borderRadius:8,padding:'10px 12px',color:C.text,fontSize:13,fontFamily:'inherit'},
+        }),
+        h('button',{onClick:ask,disabled:loading||!question.trim(),style:{
+          background:loading?C.muted:C.purple,color:C.white,
+          border:'none',borderRadius:8,padding:'10px 16px',
+          fontWeight:800,fontSize:13,cursor:loading?'not-allowed':'pointer',
+          whiteSpace:'nowrap',minWidth:52,
+        }},loading?h('span',{style:{display:'inline-block',animation:'spin 0.8s linear infinite'}},'↻'):'Ask')
+      ),
+      error&&h('div',{style:{marginTop:8,color:C.red,fontSize:11}},error)
+    ),
+    history.map((msg,i)=>h(Card,{key:i,style:{
+      marginBottom:10,
+      background:msg.role==='user'?C.surface:C.card,
+      border:`1px solid ${msg.role==='user'?C.border:C.purple+'44'}`,
+    }},
+      h('div',{style:{color:msg.role==='user'?C.amber:C.purple,fontSize:9,
+        fontWeight:700,letterSpacing:'0.07em',marginBottom:6,textTransform:'uppercase'}},
+        msg.role==='user'?'You':'AI Coach'),
+      h('div',{style:{color:C.text,fontSize:13,lineHeight:1.6,whiteSpace:'pre-wrap'}},msg.content)
+    )),
+    h('div',{ref:bottomRef}),
+    history.length===0&&h(Card,{style:{textAlign:'center',padding:24}},
+      h('div',{style:{fontSize:28,marginBottom:8}},'🤖'),
+      h('div',{style:{color:C.dim,fontSize:12}},
+        'Ask the AI coach anything about your EA, signals, risk, or challenge progress.',
+        h('br'),
+        h('span',{style:{color:C.purple+'99'}},'Powered by Groq · Llama 3.3 70B — reads your live MT5 data.')
+      )
+    )
+  );
+}
+
+// ── Changelog ────────────────────────────────────────────────────────
+function Changelog(){
+  return h('div',null,
+    h(Card,{style:{marginBottom:12}},
+      h(CardTitle,null,'v2.0 Upgrades'),
+      CHANGELOG.map((c,i)=>h('div',{key:i,style:{
+        display:'flex',gap:10,alignItems:'flex-start',
+        padding:'9px 0',borderBottom:`1px solid ${C.border}22`,
+      }},
+        h(Pill,{color:c.tag==='NEW'?C.green:C.amber,small:true},c.tag),
+        h('span',{style:{color:C.text,fontSize:12,lineHeight:1.5}},c.text)
+      ))
+    ),
+    h(Card,null,
+      h(CardTitle,null,'Funded Pips 2-Step Rules Reference'),
+      [
+        ['Phase 1 target',   '8% profit (≥$800)'],
+        ['Phase 2 target',   '5% profit (≥$500)'],
+        ['Max daily loss',   '4.8% ($480) — hard rule'],
+        ['Max total DD',     '9.5% ($950) — hard rule'],
+        ['Min trading days', '5 days (no minimum in P2)'],
+        ['Max profit/trade', '3% per position — EA enforces'],
+        ['Weekend holding',  'Positions must close Friday'],
+        ['News trading',     'Allowed — EA uses ±3min freeze'],
+      ].map(([k,v])=>h(StatRow,{key:k,label:k,value:v}))
+    )
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// ── Main Dashboard ────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════
+function Dashboard(){
+  // Settings (Groq key + bridge URL) — persisted to localStorage
+  const [settings,setSettings]=useState(()=>{
+    try{return JSON.parse(localStorage.getItem('ph_settings')||'{}')}catch{return{}};
+  });
+  const [showSettings,setShowSettings]=useState(false);
+
+  // MT5 WebSocket state
+  const [mt5Status,setMt5Status]=useState('demo');
+  const [liveData,setLiveData]=useState(null);
+  const wsRef=useRef(null);
+  const reconnectTimer=useRef(null);
+  const reconnectDelay=useRef(2000);
+
+  // UI state
+  const [phase,setPhase]=useState(1);
+  const [tab,setTab]=useState('overview');
+  const [demoCurve]=useState(()=>genCurve(25));
+  const [bars]=useState(()=>genDailyBars(14));
+  const [livePnl,setLivePnl]=useState(14.20);
+  const [spread,setSpread]=useState(18);
+
+  // Demo ticker
+  useEffect(()=>{
+    if(mt5Status==='connected') return;
+    const i=setInterval(()=>{
+      setLivePnl(p=>+(p+(Math.random()-0.42)*2.5).toFixed(2));
+      setSpread(Math.floor(Math.random()*25)+12);
+    },1400);
+    return()=>clearInterval(i);
+  },[mt5Status]);
+
+  // WebSocket connection to MT5 bridge — with auto-reconnect
+  const connectBridge=useCallback((url)=>{
+    if(!url) return;
+    if(wsRef.current) wsRef.current.close();
+    clearTimeout(reconnectTimer.current);
+    setMt5Status('connecting');
+
+    const ws=new WebSocket(url);
+
+    ws.onopen=()=>{
+      setMt5Status('connected');
+      reconnectDelay.current=2000; // reset backoff on success
+    };
+
+    ws.onmessage=e=>{
+      try{
+        const d=JSON.parse(e.data);
+        setLiveData(d);
+        if(d.phase) setPhase(d.phase);
+        if(d.spread!=null) setSpread(d.spread);
+      }catch{}
+    };
+
+    ws.onerror=()=>setMt5Status('error');
+
+    ws.onclose=()=>{
+      setMt5Status(prev=>prev==='connected'?'error':'demo');
+      // Auto-reconnect with exponential backoff (max 30s)
+      const delay=reconnectDelay.current;
+      reconnectDelay.current=Math.min(delay*1.5, 30000);
+      reconnectTimer.current=setTimeout(()=>{
+        if(wsRef.current?.url) connectBridge(wsRef.current.url);
+      }, delay);
+    };
+
+    wsRef.current=ws;
+  },[]);
+
+  useEffect(()=>{
+    const url=settings.bridgeUrl||'wss://localhost:8765';
+    connectBridge(url);
+    return()=>{
+      clearTimeout(reconnectTimer.current);
+      wsRef.current?.close();
+    };
+  },[settings.bridgeUrl]);
+
+  const saveSettings=(s)=>{
+    setSettings(s);
+    localStorage.setItem('ph_settings',JSON.stringify(s));
+    setShowSettings(false);
+    // useEffect on settings.bridgeUrl fires automatically — no need to call connectBridge here
+  };
+
+  // Derived values — prefer live data, fall back to demo
+  const trades = liveData?.trades||DEMO_TRADES;
+  const signals= liveData?.signals||DEMO_SIGNALS;
+  const newsData= liveData?.news||NEWS;
+  const curve  = liveData?.equityHistory?.length ? liveData.equityHistory : demoCurve;
+  const lastEq = liveData?.equity??(curve[curve.length-1]?.equity??INITIAL_BALANCE);
+  const prevEq = curve[curve.length-2]?.equity??INITIAL_BALANCE;
+  const totalPct= liveData?.totalPct??(lastEq-INITIAL_BALANCE)/INITIAL_BALANCE*100;
+  const totalDD = liveData?.totalDD??(totalPct<0?Math.abs(totalPct):0);
+  const dailyPct= liveData?.dailyPct??((lastEq-prevEq)/INITIAL_BALANCE*100);
+  const dailyLoss=liveData?.dailyLoss??(dailyPct<0?Math.abs(dailyPct):0);
+  const curSpread= liveData?.spread??spread;
+  const consecL  = liveData?.consecLosses??1;
+  const phaseTarget=PHASE_TARGETS[phase];
+  const score   = signals.reduce((a,s)=>a+s.score,0);
+  const maxScore= signals.reduce((a,s)=>a+Math.max(s.score,0),0);
+  const threshold=4;
+  const wins    = trades.filter(t=>t.pnl!==null&&t.pnl>0);
+  const losses  = trades.filter(t=>t.pnl!==null&&t.pnl<0);
+  const winRate = trades.filter(t=>t.pnl!==null).length
+    ?(wins.length/trades.filter(t=>t.pnl!==null).length*100).toFixed(0):0;
+  const netPnl  = trades.reduce((a,t)=>a+(t.pnl??0),0);
+  const ddColor = totalDD>DANGER_DD?C.red:totalDD>3?C.amber:C.green;
+  const dailyDDColor=dailyLoss>=DAILY_HARD?C.red:dailyLoss>=DAILY_PAUSE?C.amber:C.green;
+  const spreadOk=curSpread<50;
+
+  // Context object for Groq
+  const dailyBars = (() => {
+    if(liveData?.equityHistory?.length > 1) {
+      const hist = liveData.equityHistory;
+      return hist.slice(1).map((pt,i)=>{
+        const prev = hist[i].equity;
+        const pct = +((pt.equity - prev)/INITIAL_BALANCE*100).toFixed(2);
+        return {day: pt.day, pct};
+      });
+    }
+    return bars;
+  })();
+
+  const groqCtx={
+    equity:lastEq,balance:liveData?.balance??INITIAL_BALANCE,
+    totalPct,dailyPct,totalDD,dailyLoss,
+    openTrades:trades.filter(t=>t.status==='open').length,
+    tradesToday:liveData?.tradesToday??trades.length,
+    spread:curSpread,score,maxScore,
+    consecLosses:consecL,phase,
+    dailyPaused:liveData?.dailyPaused??false,
+    eaDisabled:liveData?.eaDisabled??false,
+    eaPaused:liveData?.dailyPaused||liveData?.consecPaused||false,
+  };
+
+  const TABS=[
+    {id:'overview',icon:'📊',label:'Overview'},
+    {id:'signals', icon:'⚡',label:'Signals'},
+    {id:'trades',  icon:'📋',label:'Trades'},
+    {id:'risk',    icon:'🛡', label:'Risk'},
+    {id:'news',    icon:'📰',label:'News'},
+    {id:'ai',      icon:'🤖',label:'AI'},
+    {id:'log',     icon:'📝',label:'Log'},
+  ];
+
+  return h('div',{style:{background:C.bg,minHeight:'100vh',maxWidth:480,
+    margin:'0 auto',boxSizing:'border-box',
+    fontFamily:"'Inter','Segoe UI',sans-serif",color:C.text,
+    paddingBottom:76}},
+
+    // Settings overlay
+    showSettings&&h(SettingsPanel,{settings,onSave:saveSettings,onClose:()=>setShowSettings(false)}),
+
+    // ── Header ──
+    h('div',{style:{background:C.surface,borderBottom:`1px solid ${C.border}`,
+      padding:'11px 14px',position:'sticky',top:0,zIndex:20}},
+      h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between'}},
+        h('div',{style:{display:'flex',alignItems:'center',gap:10}},
+          h('div',{style:{width:34,height:34,borderRadius:10,flexShrink:0,
+            background:`linear-gradient(135deg,${C.amber},${C.purple})`,
+            display:'flex',alignItems:'center',justifyContent:'center',fontSize:17,fontWeight:900}},'⚡'),
+          h('div',null,
+            h('div',{style:{color:C.white,fontWeight:800,fontSize:14}},'PIPSHUNTER PRO'),
+            h('div',{style:{color:C.muted,fontSize:9,letterSpacing:'0.07em'}},
+              'XAUUSDm · M5 · FUNDED PIPS · v2.0')
+          )
+        ),
+        h('div',{style:{display:'flex',alignItems:'center',gap:6}},
+          h(MT5Badge,{status:mt5Status}),
+          // Spread badge
+          h('div',{style:{
+            background:spreadOk?C.green+'22':C.red+'22',
+            border:`1px solid ${spreadOk?C.green:C.red}44`,
+            borderRadius:6,padding:'4px 7px',fontSize:10,
+            color:spreadOk?C.green:C.red,fontFamily:'monospace',fontWeight:700,
+          }},`${curSpread}pts`),
+          // Phase toggle
+          h('div',{style:{display:'flex',background:C.border,borderRadius:6,padding:2}},
+            [1,2].map(p=>h('button',{key:p,onClick:()=>setPhase(p),style:{
+              background:phase===p?C.amber:'transparent',
+              color:phase===p?C.bg:C.muted,
+              border:'none',borderRadius:4,padding:'4px 9px',
+              fontSize:11,fontWeight:800,cursor:'pointer',transition:'all 0.2s',
+            }},`P${p}`))
+          ),
+          // Settings button
+          h('button',{onClick:()=>setShowSettings(true),style:{
+            background:C.card,border:`1px solid ${C.border}`,
+            borderRadius:6,padding:'5px 8px',fontSize:14,cursor:'pointer',color:C.dim,
+          }},'⚙️')
+        )
+      ),
+      // Equity strip
+      h('div',{style:{display:'flex',gap:0,marginTop:9,
+        background:C.bg,borderRadius:8,overflow:'hidden',border:`1px solid ${C.border}`}},
+        [
+          {label:'Equity', value:money(lastEq+(mt5Status!=='connected'?livePnl:0)), color:C.teal},
+          {label:'Total',  value:fmtP(totalPct),  color:totalPct>=0?C.green:C.red},
+          {label:'Daily',  value:fmtP(dailyPct),  color:dailyPct>=0?C.green:C.red},
+          {label:'Open',   value:`${livePnl>=0?'+':''}$${fmt(livePnl)}`, color:livePnl>=0?C.green:C.red},
+        ].map((s,i)=>h('div',{key:i,style:{flex:1,padding:'6px 4px',textAlign:'center',
+          borderRight:i<3?`1px solid ${C.border}`:'none'}},
+          h('div',{style:{color:C.muted,fontSize:8,letterSpacing:'0.06em',textTransform:'uppercase'}},s.label),
+          h('div',{style:{color:s.color,fontFamily:'monospace',fontWeight:700,fontSize:11,marginTop:2}},s.value)
+        ))
+      )
+    ),
+
+    // ── Content ──
+    h('div',{style:{padding:'12px 12px 0'},className:'tab-content'},
+
+      // OVERVIEW
+      tab==='overview'&&h('div',null,
+        h(ChallengeBar,{phase,totalPct,daysElapsed:liveData?.daysElapsed??18,maxDays:30}),
+        h('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:9,marginBottom:12}},
+          [
+            {label:'Win Rate',value:`${winRate}%`,color:C.green,sub:`${wins.length}W ${losses.length}L`},
+            {label:'Net P&L', value:`${netPnl>=0?'+':''}$${fmt(netPnl)}`,color:netPnl>=0?C.green:C.red,sub:'Today'},
+            {label:'Score',   value:`${score}/${maxScore}`,color:score>=threshold?C.green:C.amber,sub:score>=threshold?'READY':'BUILDING'},
+            {label:'Consec L',value:`${consecL}/3`,color:consecL>=3?C.red:consecL>=2?C.amber:C.green,sub:consecL>=3?'PAUSED':'Active'},
+          ].map((s,i)=>h(Card,{key:i,style:{padding:'12px 14px'}},
+            h('div',{style:{color:C.muted,fontSize:9,textTransform:'uppercase',letterSpacing:'0.07em'}},s.label),
+            h('div',{style:{color:s.color,fontSize:22,fontWeight:900,fontFamily:'monospace',marginTop:4}},s.value),
+            h('div',{style:{color:C.muted,fontSize:10,marginTop:2}},s.sub)
+          ))
+        ),
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,{right:h(Pill,{color:mt5Status==='connected'?C.green:C.teal,small:true},
+            mt5Status==='connected'?'LIVE':'DEMO')},'Equity Curve'),
+          h(ResponsiveContainer,{width:'100%',height:150},
+            h(AreaChart,{data:curve,margin:{top:4,right:4,left:0,bottom:0}},
+              h('defs',null,
+                h('linearGradient',{id:'eqGrad',x1:'0',y1:'0',x2:'0',y2:'1'},
+                  h('stop',{offset:'5%', stopColor:C.teal,stopOpacity:0.25}),
+                  h('stop',{offset:'95%',stopColor:C.teal,stopOpacity:0})
+                )
+              ),
+              h(XAxis,{dataKey:'day',tick:{fill:C.muted,fontSize:9},axisLine:false,tickLine:false,interval:4}),
+              h(YAxis,{tick:{fill:C.muted,fontSize:9},axisLine:false,tickLine:false,width:60,
+                tickFormatter:v=>`$${(v/1000).toFixed(1)}k`,domain:['auto','auto']}),
+              h(Tooltip,{content:EqTip}),
+              h(ReferenceLine,{y:INITIAL_BALANCE,     stroke:C.muted,strokeDasharray:'3 3'}),
+              h(ReferenceLine,{y:INITIAL_BALANCE*1.08,stroke:C.green,strokeDasharray:'3 3'}),
+              h(ReferenceLine,{y:INITIAL_BALANCE*0.905,stroke:C.red,strokeDasharray:'3 3'}),
+              h(Area,{type:'monotone',dataKey:'equity',stroke:C.teal,strokeWidth:2,
+                fill:'url(#eqGrad)',dot:false,activeDot:{r:4,fill:C.teal}})
+            )
+          ),
+          h('div',{style:{display:'flex',gap:14,marginTop:6,fontSize:9,flexWrap:'wrap'}},
+            h('span',{style:{color:C.muted}},'── Start $10k'),
+            h('span',{style:{color:C.green}},'── P1 Target $10,800'),
+            h('span',{style:{color:C.red}},'── Max Loss $9,050')
+          )
+        ),
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,null,'Daily P&L History'),
+          h(ResponsiveContainer,{width:'100%',height:90},
+            h(BarChart,{data:dailyBars,margin:{top:4,right:0,left:0,bottom:0}},
+              h(XAxis,{dataKey:'day',tick:{fill:C.muted,fontSize:8},axisLine:false,tickLine:false,interval:2}),
+              h(Tooltip,{
+                formatter:v=>[`${v>=0?'+':''}${fmt(v,2)}%`,'Daily'],
+                contentStyle:{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,fontSize:11},
+              }),
+              h(Bar,{dataKey:'pct',radius:[3,3,0,0]},
+                dailyBars.map((b,i)=>h(Cell,{key:i,fill:b.pct>=0?C.green+(b.pct>1?'FF':'88'):C.red+(Math.abs(b.pct)>1?'FF':'88')}))
+              )
+            )
+          )
+        ),
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,null,'Risk Gauges'),
+          h('div',{style:{display:'flex',justifyContent:'space-around',flexWrap:'wrap',gap:8}},
+            h(GaugeArc,{pct:Math.max(0,totalPct),max:phaseTarget,
+              color:totalPct>=phaseTarget?C.green:C.amber,
+              label:`P${phase} Profit`,sub:`${fmt(totalPct,2)}% of ${phaseTarget}%`}),
+            h(GaugeArc,{pct:dailyLoss,max:DAILY_HARD,color:dailyDDColor,
+              label:'Daily Loss',sub:`Pause ${DAILY_PAUSE}% · Hard ${DAILY_HARD}%`}),
+            h(GaugeArc,{pct:totalDD,max:MAX_DD,color:ddColor,
+              label:'Total DD',sub:`Danger ${DANGER_DD}% · Halt ${MAX_DD}%`})
+          )
+        ),
+        h(SessionBar)
+      ),
+
+      // SIGNALS
+      tab==='signals'&&h('div',null,
+        h(Card,{style:{marginBottom:12}},
+          h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}},
+            h(CardTitle,null,'Signal Score'),
+            h('span',{style:{color:score>=threshold?C.green:C.amber,fontFamily:'monospace',fontSize:28,fontWeight:900}},
+              score,h('span',{style:{color:C.muted,fontSize:13}},`/${maxScore}`))
+          ),
+          h('div',{style:{background:C.border,borderRadius:4,height:8,marginBottom:16}},
+            h('div',{style:{width:`${(score/maxScore)*100}%`,height:'100%',
+              background:score>=threshold?C.green:C.amber,borderRadius:4,transition:'width 0.4s'}})
+          ),
+          signals.map((s,i)=>h('div',{key:i,style:{
+            display:'flex',justifyContent:'space-between',alignItems:'center',
+            padding:'8px 0',borderBottom:`1px solid ${C.border}22`,
+          }},
+            h('span',{style:{color:C.muted,fontSize:12}},s.label),
+            h('div',{style:{display:'flex',alignItems:'center',gap:8}},
+              h('span',{style:{color:s.active?C.teal:C.muted,fontSize:12,fontFamily:'monospace'}},s.value),
+              h('span',{style:{
+                background:s.score>0?C.green+'33':C.border,
+                color:s.score>0?C.green:C.muted,
+                borderRadius:4,padding:'2px 7px',fontSize:10,fontWeight:700,
+              }},`+${s.score}`)
+            )
+          ))
+        ),
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,null,'Spread Filter (v2.0)'),
+          h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center'}},
+            h('div',null,
+              h('div',{style:{color:spreadOk?C.green:C.red,fontFamily:'monospace',fontSize:28,fontWeight:900}},`${curSpread} pts`),
+              h('div',{style:{color:C.muted,fontSize:11,marginTop:4}},'Hard block above 50 pts')
+            ),
+            h(Pill,{color:spreadOk?C.green:C.red},spreadOk?'CLEAR':'BLOCKED')
+          ),
+          h('div',{style:{marginTop:12,background:C.border,borderRadius:4,height:6}},
+            h('div',{style:{width:`${Math.min((curSpread/50)*100,100)}%`,height:'100%',
+              background:curSpread>40?C.red:curSpread>30?C.amber:C.green,borderRadius:4,transition:'width 0.4s'}})
+          ),
+          h('div',{style:{display:'flex',justifyContent:'space-between',fontSize:9,color:C.muted,marginTop:4}},
+            h('span',null,'0'),h('span',null,'30 pts (bonus)'),h('span',null,'50 pts (block)'))
+        ),
+        h(Card,null,
+          h(CardTitle,null,'Next Setup'),
+          h('div',{style:{textAlign:'center',padding:'18px 0',borderRadius:10,marginBottom:14,
+            background:score>=threshold?C.green+'11':C.amber+'11',
+            border:`1px solid ${score>=threshold?C.green:C.amber}33`}},
+            h('div',{style:{fontSize:30,fontWeight:900,fontFamily:'monospace',color:score>=threshold?C.green:C.amber}},
+              score>=threshold?'▲ BUY':'⏳ WAIT'),
+            h('div',{style:{color:C.muted,fontSize:11,marginTop:4}},
+              score>=threshold?`Score ${score} — ready to fire`:`Need ${threshold}, have ${score}`)
+          ),
+          ...[
+            ['Direction','BUY (bullish bias)'],['Est. Entry','~2321.40'],
+            ['Stop Loss','2314.10 (ATR×1.5)'],['Take Profit','2335.90 (RR 1:2)'],
+            ['Trail activates','2328.50 (ATR×1.0 in profit)'],['Trail distance','ATR×0.8 = ~5.80 pts'],
+            ['Lot Size','0.03 lots'],['Risk','$75.00 (0.75%)'],['Potential','$150.00 (+1.5%)'],
+          ].map(([k,v])=>h(StatRow,{key:k,label:k,value:v}))
+        )
+      ),
+
+      // TRADES
+      tab==='trades'&&h('div',null,
+        h('div',{style:{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:7,marginBottom:12}},
+          [
+            {label:'Trades',value:`${trades.length}/6`,color:C.text},
+            {label:'Wins',  value:wins.length,          color:C.green},
+            {label:'Losses',value:losses.length,        color:C.red},
+            {label:'Net',   value:`${netPnl>=0?'+':''}$${fmt(netPnl)}`,color:netPnl>=0?C.green:C.red},
+          ].map((s,i)=>h('div',{key:i,style:{
+            background:C.card,border:`1px solid ${C.border}`,
+            borderRadius:8,padding:'8px 8px',textAlign:'center',
+          }},
+            h('div',{style:{color:C.muted,fontSize:9,textTransform:'uppercase'}},s.label),
+            h('div',{style:{color:s.color,fontFamily:'monospace',fontWeight:800,fontSize:16,marginTop:3}},s.value)
+          ))
+        ),
+        h('div',{style:{background:C.purple+'11',border:`1px solid ${C.purple}33`,
+          borderRadius:10,padding:'9px 12px',marginBottom:12,fontSize:11,color:C.purple}},
+          '⟳ Purple SL = trailing stop active — moves up automatically with price'),
+        trades.map(t=>h(TradeCard,{key:t.id,t}))
+      ),
+
+      // RISK
+      tab==='risk'&&h('div',null,
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,null,'Prop Firm Walls'),
+          h(WallBar,{label:'Daily loss — pause',    used:dailyLoss,limit:DAILY_PAUSE,color:C.amber,danger:80}),
+          h(WallBar,{label:'Daily loss — hard stop',used:dailyLoss,limit:DAILY_HARD, color:C.red,  danger:85}),
+          h(WallBar,{label:'Total DD — danger zone',used:totalDD,  limit:DANGER_DD,  color:C.amber,danger:80}),
+          h(WallBar,{label:'Total DD — global halt',used:totalDD,  limit:MAX_DD,     color:C.red,  danger:85})
+        ),
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,null,'Consecutive Loss Guard (v2.0)'),
+          h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}},
+            h('div',null,
+              h('div',{style:{color:consecL>=3?C.red:consecL>=2?C.amber:C.green,fontFamily:'monospace',fontSize:26,fontWeight:900}},`${consecL} / 3`),
+              h('div',{style:{color:C.muted,fontSize:11,marginTop:2}},
+                consecL>=3?'EA PAUSED — wait for next day reset':'Active — EA trading normally')
+            ),
+            h(Pill,{color:consecL>=3?C.red:consecL>=2?C.amber:C.green},
+              consecL>=3?'PAUSED':consecL>=2?'WARNING':'OK')
+          ),
+          h('div',{style:{display:'flex',gap:8}},
+            [1,2,3].map(n=>h('div',{key:n,style:{
+              flex:1,height:8,borderRadius:4,
+              background:n<=consecL?(n===3?C.red:n===2?C.amber:C.green):C.border,
+              transition:'background 0.3s',
+            }}))
+          ),
+          h('div',{style:{fontSize:10,color:C.muted,marginTop:8}},
+            'Resets automatically at midnight UTC. A win resets streak to 0.')
+        ),
+        h(Card,{style:{marginBottom:12}},
+          h(CardTitle,null,`Phase ${phase} Settings`),
+          ...[
+            ['Risk / trade',    phase===1?'0.75% ($75)':'0.50% ($50)'],
+            ['Daily pause',     phase===1?'3.5% loss':'3.0% loss'],
+            ['Daily cap',       phase===1?'1.5% profit':'1.0% profit'],
+            ['Hard flatten',    '4.8% daily loss'],
+            ['Global halt',     '9.5% total DD'],
+            ['Profit target',   phase===1?'8.0%':'5.0%'],
+            ['SL method',       'ATR(14) × 1.5'],
+            ['TP method',       'SL × 2.0 (RR 1:2)'],
+            ['Trail start',     'ATR × 1.0 in profit'],
+            ['Trail dist',      'ATR × 0.8'],
+            ['Spread block',    '>50 pts hard block'],
+            ['Consec losses',   'Pause after 3'],
+            ['Max concurrent',  '2 trades'],
+            ['Max / day',       '6 trades'],
+            ['News freeze',     'ON · ±3 min'],
+            ['Session penalty', '−1 outside 07-18 UTC'],
+            ['Magic',           '303030'],
+          ].map(([k,v])=>h(StatRow,{key:k,label:k,value:v}))
+        ),
+        h(Card,null,
+          h(CardTitle,null,'Account Summary'),
+          ...[
+            ['Starting balance',money(INITIAL_BALANCE),null],
+            ['Current equity',  money(lastEq),totalPct>=0?C.green:C.red],
+            ['Total P&L',       fmtP(totalPct),totalPct>=0?C.green:C.red],
+            ['P1 target',       money(INITIAL_BALANCE*1.08),null],
+            ['P2 target',       money(INITIAL_BALANCE*1.05),null],
+            ['Max loss floor',  money(INITIAL_BALANCE*0.905),null],
+            ['Daily loss limit',money(INITIAL_BALANCE*0.048),null],
+          ].map(([k,v,c])=>h(StatRow,{key:k,label:k,value:v,color:c}))
+        )
+      ),
+
+      // NEWS
+      tab==='news'&&h('div',null,
+        h(NewsPanel,{newsData}),
+        h(Card,null,
+          h(CardTitle,null,'How News Freeze Works'),
+          h('div',{style:{color:C.dim,fontSize:13,lineHeight:1.7}},
+            h('p',{style:{margin:'0 0 10px'}},'The EA checks the MT5 economic calendar on every new M5 bar.'),
+            h('p',{style:{margin:'0 0 10px'}},
+              'If a ',h('span',{style:{color:C.red}},'HIGH impact'),' event falls within ',
+              h('strong',{style:{color:C.amber}},'3 minutes before or after'),' current time, no new entries are placed.'),
+            h('p',{style:{margin:'0 0 10px'}},
+              'Open trades are ',h('strong',{style:{color:C.green}},'not closed'),' — only new entries blocked. Trailing stop management continues.'),
+            h('p',{style:{margin:0,color:C.muted}},
+              'MEDIUM / LOW events don\'t trigger freeze. v2.0 also independently blocks entries when spread exceeds 50 pts.')
+          )
+        )
+      ),
+
+      // AI TUTOR
+      tab==='ai'&&h(GroqTutor,{groqKey:settings.groqKey,liveData:groqCtx}),
+
+      // CHANGELOG
+      tab==='log'&&h(Changelog)
+    ),
+
+    // ── Bottom nav ──
+    h('div',{style:{position:'fixed',bottom:0,left:'50%',transform:'translateX(-50%)',
+      width:'100%',maxWidth:480,
+      background:C.surface,borderTop:`1px solid ${C.border}`,
+      display:'flex',zIndex:30}},
+      TABS.map(t=>h('button',{key:t.id,onClick:()=>setTab(t.id),style:{
+        flex:1,background:'transparent',border:'none',
+        padding:'9px 2px 7px',cursor:'pointer',
+        borderTop:tab===t.id?`2px solid ${C.amber}`:'2px solid transparent',
+        transition:'all 0.15s',
+      }},
+        h('div',{style:{fontSize:16}},t.icon),
+        h('div',{style:{
+          fontSize:7,letterSpacing:'0.04em',textTransform:'uppercase',
+          color:tab===t.id?C.amber:C.muted,fontWeight:700,marginTop:1,
+        }},t.label)
+      ))
+    )
+  );
+}
+
+createRoot(document.getElementById('root')).render(h(Dashboard));
+</script>
+</body>
+</html>
